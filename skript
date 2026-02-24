@@ -1,0 +1,133 @@
+/*******************************************************
+  KOSTOLNY ZVON - FINAL STABLE (v2.3 - Math Fix)
+*******************************************************/
+
+let TARGET_RELAY = 0;     
+let START_RELAY  = 3;     
+let DAYS = 3;             
+let ON_TIME_SEC = 300;    
+let HOUR1 = 10;           
+let HOUR2 = 15;           
+
+let KVS_KEY_END = "bell_prog_end";
+let KVS_KEY_IDS = "bell_sched_ids";
+
+let programEnd = null;
+let initialized = false;
+
+function nowTs() { return Math.floor(Date.now() / 1000); }
+
+function clearSchedules(callback) {
+  Shelly.call("KVS.Get", { key: KVS_KEY_IDS }, function(res, err) {
+    if (err === 0 && res && res.value) {
+      let ids = JSON.parse(res.value);
+      print("Mažem dočasné plány s ID:", res.value);
+      for (let i = 0; i < ids.length; i++) {
+        Shelly.call("Schedule.Delete", { id: ids[i] });
+      }
+    }
+    Timer.set(700, false, function() {
+      Shelly.call("KVS.Delete", { key: KVS_KEY_IDS });
+      if (callback) callback();
+    });
+  });
+}
+
+function createSchedules() {
+  let hours = [HOUR1, HOUR2];
+  let createdIds = [];
+  let processed = 0;
+  for (let i = 0; i < hours.length; i++) {
+    let timespec = "0 0 " + JSON.stringify(hours[i]) + " * * *";
+    Shelly.call("Schedule.Create", {
+      enable: true,
+      timespec: timespec,
+      calls: [{
+        method: "Switch.Set",
+        params: { id: TARGET_RELAY, on: true, toggle_after: ON_TIME_SEC }
+      }]
+    }, function(res, err) {
+      processed++;
+      if (err === 0 && res && typeof res.id !== "undefined") {
+        createdIds.push(res.id);
+      }
+      if (processed === hours.length) {
+        Shelly.call("KVS.Set", { key: KVS_KEY_IDS, value: JSON.stringify(createdIds) });
+        print("Plány pripravené.");
+      }
+    });
+  }
+}
+
+function programStop() {
+  print(">>> ZASTAVUJEM PROGRAM... <<<");
+  programEnd = null;
+  clearSchedules(function() {
+    Timer.set(700, false, function() {
+      Shelly.call("KVS.Delete", { key: KVS_KEY_END });
+      Shelly.call("Switch.Set", { id: START_RELAY, on: false });
+      print(">>> PROGRAM ÚPLNE VYMAZANÝ <<<");
+    });
+  });
+}
+
+function programStart() {
+  if (programEnd !== null) return;
+  // FIX: Math.floor zabezpečí celé číslo bez desatinných miest
+  let end = Math.floor(nowTs() + (DAYS * 86400));
+  programEnd = end;
+  Shelly.call("KVS.Set", { key: KVS_KEY_END, value: JSON.stringify(end) });
+  clearSchedules(function() {
+    Timer.set(700, false, createSchedules);
+  });
+  print(">>> NOVÝ PROGRAM SPUSTENÝ DO:", end);
+}
+
+function restoreProgram() {
+  Shelly.call("KVS.Get", { key: KVS_KEY_END }, function(res, err) {
+    if (err === 0 && res && res.value) {
+      let end = JSON.parse(res.value);
+      // FIX: Prevod na celé číslo aj pri obnove
+      let endNum = Math.floor(Number(end));
+      if (nowTs() >= endNum) {
+        programStop();
+      } else {
+        programEnd = endNum;
+        print("Obnovujem program. Koniec o:", programEnd);
+        Shelly.call("Switch.Set", { id: START_RELAY, on: true });
+        clearSchedules(function() {
+          Timer.set(700, false, createSchedules);
+        });
+      }
+    }
+    initialized = true;
+    print("Skript pripravený.");
+  });
+}
+
+Shelly.addEventHandler(function(e) {
+  if (!initialized) return;
+  if (e.component === "switch:" + START_RELAY) {
+    if (e.info.event === "toggle") {
+      Shelly.call("Switch.GetStatus", { id: START_RELAY }, function(res) {
+        if (res.output === true && programEnd === null) programStart();
+        else if (res.output === false && programEnd !== null) programStop();
+      });
+    }
+  }
+});
+
+// KONTROLA KAŽDÝCH 5 SEKÚND
+Timer.set(5000, true, function() {
+  if (programEnd !== null) {
+    let teraz = nowTs();
+    let koniec = Math.floor(Number(programEnd));
+    
+    if (teraz >= koniec) {
+      print(">>> LIMIT DOSIAHNUTÝ (" + teraz + " >= " + koniec + ") - VYPÍNAM <<<");
+      programStop();
+    }
+  }
+});
+
+restoreProgram();
