@@ -1,0 +1,1 @@
+A script for shells for 4 PM which, after switching on input 3 relay no. 4, creates a program that will trigger relay no. 1 for 3 consecutive days at 10:00 and 15:00 for 2 minutes. After the 3rd day, relay no. 4 turns off and the program is deactivated. The end time is recorded in the KVM memory so that the program is functional even if the power goes out.
